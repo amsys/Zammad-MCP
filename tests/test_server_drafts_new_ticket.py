@@ -68,18 +68,19 @@ def test_save_new_ticket_draft_creates(draft_tools: dict[str, Any], draft_client
         "subject": "Hire",
         "body": "line1<br>line2",
     }
+    assert draft_client.create_new_ticket_draft.call_args.kwargs["form_id"] is None
     draft_client.update_new_ticket_draft.assert_not_called()
-    assert result == {"shared_draft_id": 6}
+    assert result == {"shared_draft_id": 6, "attachments": 0}
 
 
 def test_save_new_ticket_draft_updates_existing_draft(draft_tools: dict[str, Any], draft_client: Mock) -> None:
     draft_client.update_new_ticket_draft.return_value = {"shared_draft_id": 6}
     result = draft_tools["zammad_save_new_ticket_draft"](name="n", group="2", body="b", draft_id=6)
     draft_client.update_new_ticket_draft.assert_called_once_with(
-        6, "n", 2, {"formSenderType": "email-out", "body": "b"}
+        6, "n", 2, {"formSenderType": "email-out", "body": "b"}, form_id=None
     )
     draft_client.create_new_ticket_draft.assert_not_called()
-    assert result == {"shared_draft_id": 6}
+    assert result == {"shared_draft_id": 6, "attachments": 0}
 
 
 def test_save_new_ticket_draft_numeric_group_and_customer(draft_tools: dict[str, Any], draft_client: Mock) -> None:

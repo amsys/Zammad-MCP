@@ -1,5 +1,6 @@
 """Server tests for reply_to_article_id: the reply box is filled as the desktop Reply button does."""
 
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
@@ -84,11 +85,18 @@ def test_explicit_to_cc_subject_win_over_filled_values(draft_tools: dict[str, An
     ids=["internal-note", "not-on-ticket"],
 )
 def test_reply_to_article_id_must_be_an_email_article_of_the_ticket(
-    draft_tools: dict[str, Any], draft_client: Mock, articles: list[dict[str, Any]], article_id: int
+    draft_tools: dict[str, Any],
+    draft_client: Mock,
+    draft_pdf: Path,
+    articles: list[dict[str, Any]],
+    article_id: int,
 ) -> None:
     draft_client.get_ticket.return_value = {"id": 7, "title": "Ticket title", "articles": articles}
     with pytest.raises(ValueError, match="email article"):
-        draft_tools["zammad_save_reply_in_progress"](ticket_id=7, body="x", reply_to_article_id=article_id)
+        draft_tools["zammad_save_reply_in_progress"](
+            ticket_id=7, body="x", reply_to_article_id=article_id, attachments=[str(draft_pdf)]
+        )
+    draft_client.upload_cache_add.assert_not_called()
     draft_client.create_taskbar.assert_not_called()
     draft_client.update_taskbar.assert_not_called()
 

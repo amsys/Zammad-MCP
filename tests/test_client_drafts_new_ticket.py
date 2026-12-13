@@ -79,11 +79,11 @@ def test_get_new_ticket_draft_404(draft_zammad: ZammadClient, draft_transport: M
 
 def test_create_new_ticket_draft(draft_zammad: ZammadClient, draft_transport: Mock) -> None:
     draft_transport.request.return_value = response({"shared_draft_id": 9, "assets": {}})
-    result = draft_zammad.create_new_ticket_draft("Rental", 3, {"body": "b"})
+    result = draft_zammad.create_new_ticket_draft("Rental", 3, {"body": "b"}, form_id="f-2")
     assert result == {"shared_draft_id": 9}
     method, url, kwargs = last_request(draft_transport)
     assert (method, url) == ("POST", f"{URL}/tickets/shared_drafts")
-    assert kwargs["json"] == {"name": "Rental", "group_id": 3, "content": {"body": "b"}}
+    assert kwargs["json"] == {"name": "Rental", "group_id": 3, "content": {"body": "b"}, "form_id": "f-2"}
 
 
 def test_create_new_ticket_draft_422(draft_zammad: ZammadClient, draft_transport: Mock) -> None:
@@ -100,6 +100,16 @@ def test_update_new_ticket_draft(draft_zammad: ZammadClient, draft_transport: Mo
     method, url, kwargs = last_request(draft_transport)
     assert (method, url) == ("PUT", f"{URL}/tickets/shared_drafts/9")
     assert kwargs["json"] == {"name": "N", "group_id": 3, "content": {"body": "b"}}
+    assert "form_id" not in kwargs["json"]
+
+
+def test_update_new_ticket_draft_with_form_id(draft_zammad: ZammadClient, draft_transport: Mock) -> None:
+    """An update with attachments passes the upload cache's form_id, as the create does."""
+    draft_transport.request.return_value = response({"shared_draft_id": 9})
+    draft_zammad.update_new_ticket_draft(9, "N", 3, {"body": "b"}, form_id="f-123")
+    method, url, kwargs = last_request(draft_transport)
+    assert (method, url) == ("PUT", f"{URL}/tickets/shared_drafts/9")
+    assert kwargs["json"] == {"name": "N", "group_id": 3, "content": {"body": "b"}, "form_id": "f-123"}
 
 
 def test_delete_new_ticket_draft(draft_zammad: ZammadClient, draft_transport: Mock) -> None:

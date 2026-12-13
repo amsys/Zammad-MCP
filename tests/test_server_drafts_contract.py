@@ -1,5 +1,6 @@
 """Contract tests for the nine draft tools: names, no send path, annotations and wording."""
 
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -15,17 +16,27 @@ REPLACING_SAVE_TOOLS = [
     "zammad_save_reply_in_progress",
 ]
 
-TOOL_ARGUMENTS: dict[str, dict[str, Any]] = {
-    "zammad_get_ticket_shared_draft": {"ticket_id": 1},
-    "zammad_save_ticket_shared_draft": {"ticket_id": 1, "body": "b"},
-    "zammad_delete_ticket_shared_draft": {"ticket_id": 1},
-    "zammad_list_new_ticket_drafts": {},
-    "zammad_get_new_ticket_draft": {"draft_id": 1},
-    "zammad_save_new_ticket_draft": {"name": "n", "group": "1"},
-    "zammad_delete_new_ticket_draft": {"draft_id": 1},
-    "zammad_get_reply_in_progress": {"ticket_id": 1},
-    "zammad_save_reply_in_progress": {"ticket_id": 1, "body": "b"},
-}
+
+def tool_arguments(attachment: Path) -> dict[str, dict[str, Any]]:
+    """Return valid arguments for every draft tool; the two shared-draft save tools get one attachment.
+
+    Args:
+        attachment: File inside ZAMMAD_ATTACHMENT_DIR.
+
+    Returns:
+        The arguments by tool name.
+    """
+    return {
+        "zammad_get_ticket_shared_draft": {"ticket_id": 1},
+        "zammad_save_ticket_shared_draft": {"ticket_id": 1, "body": "b", "attachments": [str(attachment)]},
+        "zammad_delete_ticket_shared_draft": {"ticket_id": 1},
+        "zammad_list_new_ticket_drafts": {},
+        "zammad_get_new_ticket_draft": {"draft_id": 1},
+        "zammad_save_new_ticket_draft": {"name": "n", "group": "1", "attachments": [str(attachment)]},
+        "zammad_delete_new_ticket_draft": {"draft_id": 1},
+        "zammad_get_reply_in_progress": {"ticket_id": 1},
+        "zammad_save_reply_in_progress": {"ticket_id": 1, "body": "b"},
+    }
 
 
 def test_all_nine_tools_registered_and_none_sends(draft_tools: dict[str, Any]) -> None:
@@ -37,7 +48,9 @@ def test_all_nine_tools_registered_and_none_sends(draft_tools: dict[str, Any]) -
 
 
 @pytest.mark.parametrize("name", DRAFT_TOOLS)
-def test_no_tool_touches_article_create_or_raw_api(draft_tools: dict[str, Any], draft_client: Mock, name: str) -> None:
+def test_no_tool_touches_article_create_or_raw_api(
+    draft_tools: dict[str, Any], draft_client: Mock, name: str, draft_pdf: Path
+) -> None:
     """Run every tool; the spec'd mock forbids ``api`` and add_article/create_ticket must stay unused."""
     draft_client.get_ticket_shared_draft.return_value = None
     draft_client.save_ticket_shared_draft.return_value = {}
@@ -48,7 +61,7 @@ def test_no_tool_touches_article_create_or_raw_api(draft_tools: dict[str, Any], 
     draft_client.delete_new_ticket_draft.return_value = {}
     draft_client.list_taskbar.return_value = []
     draft_client.create_taskbar.return_value = {}
-    draft_tools[name](**TOOL_ARGUMENTS[name])
+    draft_tools[name](**tool_arguments(draft_pdf)[name])
     for forbidden in ("add_article", "create_ticket", "update_ticket", "merge_tickets"):
         getattr(draft_client, forbidden).assert_not_called()
 

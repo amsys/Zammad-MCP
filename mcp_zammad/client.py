@@ -980,7 +980,7 @@ class ZammadClient:
     # ------------------------------------------------------------------
     # Drafts. Draft-only: nothing here creates an article or sends mail.
     # Routes and payloads follow Zammad develop (ticket_shared_draft_zoom,
-    # tickets_shared_draft_starts and taskbar controllers).
+    # tickets_shared_draft_starts, upload_caches and taskbar controllers).
     # ------------------------------------------------------------------
 
     def _draft_request(self, method: str, path: str, require: str | None = None, **kwargs: Any) -> dict[str, Any]:
@@ -1024,6 +1024,19 @@ class ZammadClient:
         assets = payload.get("assets") or {}
         return dict((assets.get(model) or {}).get(str(draft_id)) or {})
 
+    @staticmethod
+    def _draft_body(fields: dict[str, Any], form_id: str | None) -> dict[str, Any]:
+        """Return the JSON body of a draft write.
+
+        Args:
+            fields: Fields of the draft.
+            form_id: Upload cache whose files become the attachments of the draft; None for no files.
+
+        Returns:
+            The fields, with ``form_id`` added when one is given.
+        """
+        return {**fields, "form_id": form_id} if form_id else fields
+
     # (a) Shared draft on an existing ticket
 
     def get_ticket_shared_draft(self, ticket_id: int) -> dict[str, Any] | None:
@@ -1050,7 +1063,11 @@ class ZammadClient:
         }
 
     def save_ticket_shared_draft(
-        self, ticket_id: int, new_article: dict[str, Any], ticket_attributes: dict[str, Any]
+        self,
+        ticket_id: int,
+        new_article: dict[str, Any],
+        ticket_attributes: dict[str, Any],
+        form_id: str | None = None,
     ) -> dict[str, Any]:
         """Create or replace the shared draft of a ticket; Zammad creates it when none exists.
 
@@ -1058,6 +1075,7 @@ class ZammadClient:
             ticket_id: Internal ticket ID.
             new_article: Article form of the draft.
             ticket_attributes: Ticket form fields of the draft.
+            form_id: Optional. Upload cache whose files become the attachments of the draft.
 
         Returns:
             ``{"shared_draft_id": ...}`` of the stored draft.
@@ -1065,7 +1083,7 @@ class ZammadClient:
         Raises:
             ZammadAPIError: The request failed or the answer has an unexpected shape.
         """
-        body = {"new_article": new_article, "ticket_attributes": ticket_attributes}
+        body = self._draft_body({"new_article": new_article, "ticket_attributes": ticket_attributes}, form_id)
         path = f"tickets/{int(ticket_id)}/shared_draft"
         payload = self._draft_request("PUT", path, require="shared_draft_id", json=body)
         return {"shared_draft_id": payload["shared_draft_id"]}
@@ -1124,13 +1142,16 @@ class ZammadClient:
             "content": payload.get("shared_draft_content") or {},
         }
 
-    def create_new_ticket_draft(self, name: str, group_id: int, content: dict[str, Any]) -> dict[str, Any]:
+    def create_new_ticket_draft(
+        self, name: str, group_id: int, content: dict[str, Any], form_id: str | None = None
+    ) -> dict[str, Any]:
         """Create a new-ticket shared draft.
 
         Args:
             name: Draft name shown in the draft list.
             group_id: Group of the draft.
             content: Form fields of the new-ticket screen.
+            form_id: Optional. Upload cache whose files become the attachments of the draft.
 
         Returns:
             ``{"shared_draft_id": ...}`` of the new draft.
@@ -1138,12 +1159,17 @@ class ZammadClient:
         Raises:
             ZammadAPIError: The request failed or the answer has an unexpected shape.
         """
-        body = {"name": name, "group_id": group_id, "content": content}
+        body = self._draft_body({"name": name, "group_id": group_id, "content": content}, form_id)
         payload = self._draft_request("POST", "tickets/shared_drafts", require="shared_draft_id", json=body)
         return {"shared_draft_id": payload["shared_draft_id"]}
 
     def update_new_ticket_draft(
-        self, draft_id: int, name: str, group_id: int, content: dict[str, Any]
+        self,
+        draft_id: int,
+        name: str,
+        group_id: int,
+        content: dict[str, Any],
+        form_id: str | None = None,
     ) -> dict[str, Any]:
         """Replace name, group and content of a new-ticket shared draft (PUT, as the Zammad UI does).
 
@@ -1152,6 +1178,7 @@ class ZammadClient:
             name: Draft name shown in the draft list.
             group_id: Group of the draft.
             content: Form fields of the new-ticket screen.
+            form_id: Optional. Upload cache whose files become the attachments of the draft.
 
         Returns:
             ``{"shared_draft_id": ...}`` of the draft.
@@ -1159,7 +1186,7 @@ class ZammadClient:
         Raises:
             ZammadAPIError: The request failed or the answer has an unexpected shape.
         """
-        body = {"name": name, "group_id": group_id, "content": content}
+        body = self._draft_body({"name": name, "group_id": group_id, "content": content}, form_id)
         path = f"tickets/shared_drafts/{int(draft_id)}"
         payload = self._draft_request("PUT", path, require="shared_draft_id", json=body)
         return {"shared_draft_id": payload["shared_draft_id"]}
@@ -1179,7 +1206,49 @@ class ZammadClient:
         payload = self._draft_request("DELETE", f"tickets/shared_drafts/{int(draft_id)}")
         return {"shared_draft_id": payload.get("shared_draft_id")}
 
-    # (c) Taskbar (the per-user reply-in-progress draft)
+    # (c) Upload cache for draft attachments
+
+    def upload_cache_add(self, form_id: str, path: str) -> dict[str, Any]:
+        """Upload a local file into the upload cache of ``form_id`` (multipart field ``File``).
+
+        The caller checks the path first; this method reads whatever file it is given.
+
+        Args:
+            form_id: Upload cache of the draft form.
+            path: Local file to upload.
+
+        Returns:
+            The cache item (``id``, ``filename`` and more); an empty dict when Zammad sends none.
+
+        Raises:
+            OSError: The file cannot be opened, for example FileNotFoundError.
+            ZammadAPIError: The request failed or the answer has an unexpected shape.
+        """
+        upload_path = f"upload_caches/{quote(form_id, safe='')}"
+        with open(path, "rb") as handle:
+            payload = self._draft_request("POST", upload_path, files={"File": (os.path.basename(path), handle)})
+        return dict(payload.get("data") or {})
+
+    def upload_cache_delete(self, form_id: str, item_id: int | None = None) -> dict[str, Any]:
+        """Empty the upload cache of ``form_id``, or remove only the cached file ``item_id``.
+
+        Args:
+            form_id: Upload cache of the draft form.
+            item_id: Optional. Cache item to remove; None empties the whole cache.
+
+        Returns:
+            ``{"success": bool}`` as Zammad reports it.
+
+        Raises:
+            ZammadAPIError: The request failed or the answer has an unexpected shape.
+        """
+        path = f"upload_caches/{quote(form_id, safe='')}"
+        if item_id is not None:
+            path = f"{path}/items/{int(item_id)}"
+        payload = self._draft_request("DELETE", path)
+        return {"success": bool(payload.get("success"))}
+
+    # (d) Taskbar (the per-user reply-in-progress draft)
 
     def list_taskbar(self) -> list[dict[str, Any]]:
         """List the taskbar entries of the token's user.

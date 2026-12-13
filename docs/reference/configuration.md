@@ -115,6 +115,27 @@ is rejected. The file is opened in append mode and flushed per ticket, so an int
 be continued with `resume_from_page`. Per-ticket failures are counted and reported in the summary
 without stopping the export.
 
+## Draft attachments
+
+`zammad_save_ticket_shared_draft`, `zammad_save_new_ticket_draft`, and `zammad_save_reply_in_progress`
+can attach files from the host that runs the MCP server. The server uploads each file to the Zammad
+upload cache, and the draft refers to it. The tools do not send the draft. One call accepts at most
+10 attachments.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ZAMMAD_ATTACHMENT_DIR` | unset | Directory that attachments are read from. Attachments are disabled until it is set to an existing directory |
+| `ZAMMAD_ATTACHMENT_MAX_BYTES` | `10485760` | Largest size of one attachment in bytes (10 MiB). Must be a positive integer |
+
+Filesystem confinement: each attachment path must be absolute. Symlinks are resolved before the
+containment check, so `..` traversal or a symlink that points outside the directory is rejected. The
+size is read before the file is opened. All paths of a call are checked before the first upload, and a
+rejected path uploads nothing. If an upload or the draft write fails, the server removes the files
+that this call uploaded from the upload cache.
+
+The server checks a file before the uploads start and does not check it again when it reads it. Let
+only the operator write to this directory.
+
 ## Rate limiting, retries, and circuit breaker
 
 The client wraps every Zammad request with retries, an optional client-side throttle, and a circuit breaker.

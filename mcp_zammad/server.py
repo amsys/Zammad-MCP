@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -1476,6 +1476,148 @@ def _draft_body_html(body: str, content_type: str) -> str:
     return html.escape(body).replace("\r\n", "\n").replace("\n", "<br>")
 
 
+DEFAULT_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _attachment_max_bytes() -> int:
+    """Return the size cap of one draft attachment from ZAMMAD_ATTACHMENT_MAX_BYTES.
+
+    Returns:
+        The cap in bytes; DEFAULT_ATTACHMENT_MAX_BYTES (10 MiB) when the variable is unset or empty.
+
+    Raises:
+        ValueError: The variable is not a positive integer.
+    """
+    raw = os.environ.get("ZAMMAD_ATTACHMENT_MAX_BYTES")
+    if not raw:
+        return DEFAULT_ATTACHMENT_MAX_BYTES
+    if not raw.isdigit() or int(raw) <= 0:
+        msg = f"ZAMMAD_ATTACHMENT_MAX_BYTES must be a positive integer, got {raw!r}"
+        raise ValueError(msg)
+    return int(raw)
+
+
+def _attachment_dir() -> Path:
+    """Return the resolved ZAMMAD_ATTACHMENT_DIR; draft attachments are off while it is unset.
+
+    Returns:
+        The directory, with symlinks resolved.
+
+    Raises:
+        ValueError: The variable is unset, or it does not name an existing directory.
+    """
+    raw = os.environ.get("ZAMMAD_ATTACHMENT_DIR")
+    if not raw:
+        msg = (
+            "Draft attachments are disabled: ZAMMAD_ATTACHMENT_DIR is not set. "
+            "Set it to the directory the server may upload files from."
+        )
+        raise ValueError(msg)
+    base = Path(raw).expanduser().resolve()
+    if not base.is_dir():
+        msg = f"ZAMMAD_ATTACHMENT_DIR does not exist or is not a directory: {base}"
+        raise ValueError(msg)
+    return base
+
+
+def _check_attachment(path: str, base: Path, max_bytes: int) -> str:
+    """Return the resolved path of one attachment after the containment and size checks.
+
+    Symlinks are resolved first, so a link inside the directory cannot reach a file outside it.
+    The size is read from the file system before the file is opened.
+
+    Args:
+        path: Absolute attachment path of the caller.
+        base: Resolved ZAMMAD_ATTACHMENT_DIR.
+        max_bytes: Size cap of one file.
+
+    Returns:
+        The resolved path.
+
+    Raises:
+        ValueError: The file is outside ``base``, is not a regular file, or is larger than the cap.
+    """
+    resolved = Path(path).expanduser().resolve()
+    if base not in resolved.parents:
+        msg = f"attachment {resolved} is outside ZAMMAD_ATTACHMENT_DIR {base}"
+        raise ValueError(msg)
+    if not resolved.is_file():
+        msg = f"attachment not found: {path}"
+        raise ValueError(msg)
+    size = resolved.stat().st_size
+    if size > max_bytes:
+        msg = f"attachment {resolved} is {size} bytes and exceeds ZAMMAD_ATTACHMENT_MAX_BYTES ({max_bytes})"
+        raise ValueError(msg)
+    return str(resolved)
+
+
+def _checked_attachments(paths: list[str]) -> list[str]:
+    """Return the resolved paths of a call after every check.
+
+    Args:
+        paths: Absolute attachment paths; with none, no setting is read.
+
+    Returns:
+        The resolved paths, in the order given.
+
+    Raises:
+        ValueError: Attachments are disabled, or a path fails the checks of ``_check_attachment``.
+    """
+    if not paths:
+        return []
+    base, cap = _attachment_dir(), _attachment_max_bytes()
+    return [_check_attachment(path, base, cap) for path in paths]
+
+
+def _discard_uploads(client: ZammadClient, form_id: str, uploaded: list[dict[str, Any]]) -> None:
+    """Remove the cached files uploaded in this call.
+
+    It runs while an error is on its way to the caller, so a failed removal is logged with its
+    traceback and does not replace that error.
+
+    Args:
+        client: Zammad client.
+        form_id: Upload cache of the draft form.
+        uploaded: Cache items to remove.
+    """
+    for item in uploaded:
+        try:
+            client.upload_cache_delete(form_id, item_id=item.get("id"))
+        except Exception:
+            logger.exception("Could not remove upload %s from cache %s", item.get("id"), form_id)
+
+
+@contextmanager
+def _draft_uploads(client: ZammadClient, form_id: str, paths: list[str]) -> Iterator[list[dict[str, Any]]]:
+    """Check every path, upload the files to ``form_id`` and yield the cache items.
+
+    All paths are checked before the first upload. When a later upload or the body of the ``with`` block
+    fails, the items uploaded in this call are deleted and the error is raised again. Other items stay.
+
+    Args:
+        client: Zammad client.
+        form_id: Upload cache of the draft form.
+        paths: Absolute attachment paths; with none, no setting is read and nothing is uploaded.
+
+    Yields:
+        The cache items uploaded in this call.
+
+    Raises:
+        ValueError: Attachments are disabled, or a path fails the checks of ``_check_attachment``.
+        OSError: A checked file cannot be opened for the upload.
+        ZammadAPIError: An upload failed.
+    """
+    checked = _checked_attachments(paths)
+    uploaded: list[dict[str, Any]] = []
+    try:
+        for path in checked:
+            uploaded.append(client.upload_cache_add(form_id, path))
+        yield uploaded
+    except BaseException:
+        _discard_uploads(client, form_id, uploaded)
+        raise
+
+
 def _given_fields(params: BaseModel, names: tuple[str, ...]) -> dict[str, Any]:
     """Return the named fields that the caller set; fields left out (None) are not in the result.
 
@@ -1738,6 +1880,25 @@ def _reply_defaults(client: ZammadClient, ticket_id: int, article_id: int | None
     return {} if latest is None else _reply_fields(latest, ticket)
 
 
+def _reply_attachment_fields(
+    old_article: dict[str, Any], form_id: str, uploaded: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Return the reply-box fields for the files uploaded in this call.
+
+    Args:
+        old_article: Article state of the existing reply box; empty when there is none.
+        form_id: Upload cache that holds the files.
+        uploaded: Cache items uploaded in this call.
+
+    Returns:
+        ``form_id`` and the attachments the box held plus the new ones; an empty dict when
+        nothing was uploaded, so the box keeps what it has.
+    """
+    if not uploaded:
+        return {}
+    return {"form_id": form_id, "attachments": [*(old_article.get("attachments") or []), *uploaded]}
+
+
 class ZammadMCPServer:
     """Zammad MCP Server with proper client lifecycle management."""
 
@@ -1887,18 +2048,24 @@ class ZammadMCPServer:
 
             Draft only: this tool never sends the reply, never creates an article and never submits
             the draft. A person opens the draft in Zammad and sends it. Fields left out are cleared.
+            Attachments are local file paths; they are uploaded first, then the draft is written.
 
             Args:
                 params (TicketSharedDraftWriteParams): ticket_id, body, content_type (text/html or
                     text/plain; plain text is escaped), type (email or note), internal, to, cc,
-                    subject.
+                    subject, attachments (absolute local paths, max 10).
 
             Returns:
-                dict: {"shared_draft_id": int}.
+                dict: {"shared_draft_id": int, "attachments": number uploaded}.
             """
-            new_article = _shared_draft_article(params, str(uuid.uuid4()))
-            result = self.get_client().save_ticket_shared_draft(params.ticket_id, new_article, {})
-            return {"shared_draft_id": result.get("shared_draft_id")}
+            client = self.get_client()
+            form_id = str(uuid.uuid4())
+            with _draft_uploads(client, form_id, params.attachments) as uploaded:
+                new_article = _shared_draft_article(params, form_id)
+                result = client.save_ticket_shared_draft(
+                    params.ticket_id, new_article, {}, form_id=form_id if uploaded else None
+                )
+                return {"shared_draft_id": result.get("shared_draft_id"), "attachments": len(uploaded)}
 
         @self.mcp.tool(annotations=_destructive_write_annotations("Delete Ticket Shared Draft"))
         @flat_params(DraftTicketIdParams)
@@ -1956,24 +2123,31 @@ class ZammadMCPServer:
             """Save a draft for a new outgoing email (a new ticket) on the new-ticket screen, or update one with draft_id.
 
             Draft only: this tool never creates a ticket, never sends mail and never submits the
-            draft. With draft_id it replaces the draft's name, group and content; without it a new draft is created.
+            draft. Attachments are local file paths; they are uploaded first, then the draft is
+            written. With draft_id it replaces the draft's name, group and content; without it a new draft is created.
 
             Args:
                 params (NewTicketDraftWriteParams): name, group (name or ID), title, customer (email
                     or ID), to, cc, subject, body, content_type (plain text is escaped),
-                    article_type (email-out, phone-in or note), draft_id (update instead of create).
+                    article_type (email-out, phone-in or note), attachments (absolute paths, max 10),
+                    draft_id (update instead of create).
 
             Returns:
-                dict: {"shared_draft_id": int}.
+                dict: {"shared_draft_id": int, "attachments": number uploaded}.
             """
             client = self.get_client()
             group_id = _resolve_group_id(params.group, self._get_cached_groups)
             content = _new_ticket_draft_content(client, params)
-            if params.draft_id is None:
-                result = client.create_new_ticket_draft(params.name, group_id, content)
-            else:
-                result = client.update_new_ticket_draft(params.draft_id, params.name, group_id, content)
-            return {"shared_draft_id": result.get("shared_draft_id")}
+            form_id = str(uuid.uuid4())
+            with _draft_uploads(client, form_id, params.attachments) as uploaded:
+                use_form = form_id if uploaded else None
+                if params.draft_id is None:
+                    result = client.create_new_ticket_draft(params.name, group_id, content, form_id=use_form)
+                else:
+                    result = client.update_new_ticket_draft(
+                        params.draft_id, params.name, group_id, content, form_id=use_form
+                    )
+                return {"shared_draft_id": result.get("shared_draft_id"), "attachments": len(uploaded)}
 
         @self.mcp.tool(annotations=_destructive_write_annotations("Delete New Ticket Draft"))
         @flat_params(NewTicketDraftIdParams)
@@ -2021,16 +2195,16 @@ class ZammadMCPServer:
 
             Use zammad_save_ticket_shared_draft only when the user explicitly asks for a shared draft.
 
-            Draft only: never sends and never creates an article. It replaces the body and fills the
-            reply fields from the answered article; explicit to, cc, subject, type and internal win over
-            those. It creates the taskbar entry when the ticket is not open.
+            Draft only: never sends or creates an article. It replaces the body; given to, cc, subject,
+            type and internal win over the answered article. Attachments add to those in the box. It
+            creates the taskbar entry when the ticket is not open.
 
             Uses Zammad's undocumented taskbar API, tested on 7.2.2 and 7.3.1.
 
             Args:
                 params (ReplyInProgressSaveParams): ticket_id, body, content_type (plain text is
                     escaped), reply_to_article_id (email article to answer), to, cc, subject,
-                    type (email or note), internal.
+                    type (email or note), internal, attachments (absolute paths).
 
             Returns:
                 dict: {"taskbar_id": int | None, "created": bool}.
@@ -2038,10 +2212,14 @@ class ZammadMCPServer:
             client = self.get_client()
             defaults = _reply_defaults(client, params.ticket_id, params.reply_to_article_id)
             entry = _find_reply_taskbar(client, params.ticket_id)
-            body = _draft_body_html(params.body, params.content_type)
-            given = _given_fields(params, ("type", "internal", "to", "cc", "subject"))
-            fields = {**defaults, "body": body, **given}
-            return self._write_reply_taskbar(client, params.ticket_id, entry, fields)
+            old_article = _reply_article(entry)
+            form_id = str(old_article.get("form_id") or uuid.uuid4())
+            with _draft_uploads(client, form_id, params.attachments) as uploaded:
+                body = _draft_body_html(params.body, params.content_type)
+                given = _given_fields(params, ("type", "internal", "to", "cc", "subject"))
+                fields = {**defaults, "body": body, **given}
+                fields.update(_reply_attachment_fields(old_article, form_id, uploaded))
+                return self._write_reply_taskbar(client, params.ticket_id, entry, fields)
 
     @staticmethod
     def _write_reply_taskbar(

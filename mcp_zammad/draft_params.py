@@ -3,11 +3,44 @@
 No model here describes a send, or the creation of a ticket or an article.
 """
 
+import os
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from .models import StrictBaseModel
+
+MAX_DRAFT_ATTACHMENTS = 10
+
+
+def _absolute_paths(paths: list[str]) -> list[str]:
+    """Reject relative attachment paths; the server reads local files and must not guess a directory.
+
+    Args:
+        paths: Attachment paths of the caller.
+
+    Returns:
+        The paths, unchanged.
+
+    Raises:
+        ValueError: A path is not absolute.
+    """
+    for path in paths:
+        if not os.path.isabs(path):
+            msg = f"attachment path must be absolute: {path}"
+            raise ValueError(msg)
+    return paths
+
+
+DraftAttachmentPaths = Annotated[
+    list[str],
+    Field(
+        max_length=MAX_DRAFT_ATTACHMENTS,
+        description="Absolute paths inside ZAMMAD_ATTACHMENT_DIR (size-capped); each is uploaded to Zammad's upload cache first",
+    ),
+    AfterValidator(_absolute_paths),
+]
+
 
 BodyContentType = Annotated[
     Literal["text/html", "text/plain"], Field(description="text/plain is escaped to HTML before it is stored")
@@ -30,6 +63,7 @@ class TicketSharedDraftWriteParams(DraftTicketIdParams):
     to: str | None = Field(default=None, description="Recipient(s) for an email draft")
     cc: str | None = Field(default=None, description="CC recipient(s)")
     subject: str | None = Field(default=None, description="Subject for an email draft")
+    attachments: DraftAttachmentPaths = Field(default=[])
 
 
 class NewTicketDraftListParams(StrictBaseModel):
@@ -59,6 +93,7 @@ class NewTicketDraftWriteParams(StrictBaseModel):
     article_type: Literal["email-out", "phone-in", "note"] = Field(
         default="email-out", description="Kind of ticket the form is set to (the form's sender type)"
     )
+    attachments: DraftAttachmentPaths = Field(default=[])
     draft_id: int | None = Field(default=None, gt=0, description="Update this draft instead of creating one")
 
 
@@ -82,4 +117,8 @@ class ReplyInProgressSaveParams(DraftTicketIdParams):
         gt=0,
         description="Email article this reply answers; to, cc, subject and threading are filled from it. "
         "Omitted: the latest customer email of the ticket",
+    )
+    attachments: DraftAttachmentPaths = Field(
+        default=[],
+        description="Absolute paths inside ZAMMAD_ATTACHMENT_DIR (size-capped); uploaded first, then added to the reply box",
     )

@@ -1,6 +1,7 @@
 """Shared pytest fixtures and utilities for test suite."""
 
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -103,12 +104,14 @@ def draft_zammad(draft_transport: Mock) -> ZammadClient:
 def draft_client() -> Mock:
     """Return a double with the method names of the real client, for the draft tools.
 
-    Touching ``api`` raises, so no article path can hide. Ticket 7 has no articles.
+    Touching ``api`` raises, so no article path can hide. Ticket 7 has no articles. An upload
+    returns cache item 1 with the name of the file.
 
     Returns:
         The client double.
     """
     double = Mock(spec=ZammadClient)
+    double.upload_cache_add.side_effect = lambda _form_id, path: {"id": 1, "filename": Path(path).name}
     double.get_ticket.return_value = {"id": 7, "title": "Ticket title", "articles": []}
     return double
 
@@ -132,3 +135,21 @@ def draft_tools(draft_client: Mock, decorator_capturer: Callable[..., Any]) -> d
     server.get_client = lambda: draft_client  # type: ignore[method-assign]
     server._setup_tools()
     return captured
+
+
+@pytest.fixture
+def draft_pdf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Allow draft attachments from ``tmp_path`` and return a small PDF inside it.
+
+    Args:
+        tmp_path: Becomes ZAMMAD_ATTACHMENT_DIR.
+        monkeypatch: Sets the attachment variables for this test only.
+
+    Returns:
+        Path of the PDF; the default size cap applies.
+    """
+    monkeypatch.setenv("ZAMMAD_ATTACHMENT_DIR", str(tmp_path))
+    monkeypatch.delenv("ZAMMAD_ATTACHMENT_MAX_BYTES", raising=False)
+    path = tmp_path / "offer.pdf"
+    path.write_bytes(b"%PDF-1.4 test")
+    return path

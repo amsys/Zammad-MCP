@@ -5,6 +5,7 @@ Nothing here is a fixture; the fixtures live in ``tests/conftest.py``.
 
 import re
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
@@ -144,3 +145,16 @@ def saved_reply_article(
     client.create_taskbar.return_value = {"id": 12}
     tools["zammad_save_reply_in_progress"](ticket_id=7, body="x", **args)
     return client.create_taskbar.call_args.args[0]["state"]["article"]
+
+
+def save_shared_draft_with(tools: dict[str, Any], *paths: Path) -> Any:
+    """Save a shared draft on ticket 7 with ``paths`` as attachments.
+
+    Args:
+        tools: The ``draft_tools`` fixture.
+        *paths: Attachment files.
+
+    Returns:
+        The result of ``zammad_save_ticket_shared_draft``.
+    """
+    return tools["zammad_save_ticket_shared_draft"](ticket_id=7, body="hi", attachments=[str(p) for p in paths])

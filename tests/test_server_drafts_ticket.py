@@ -37,7 +37,8 @@ def test_save_ticket_shared_draft_escapes_plain_text(draft_tools: dict[str, Any]
     assert "cc" not in new_article
     assert uuid.UUID(new_article["form_id"]).version == 4
     assert attrs == {}
-    assert result == {"shared_draft_id": 9}
+    assert result == {"shared_draft_id": 9, "attachments": 0}
+    draft_client.upload_cache_add.assert_not_called()
 
 
 def test_save_ticket_shared_draft_html_kept(draft_tools: dict[str, Any], draft_client: Mock) -> None:

@@ -53,11 +53,17 @@ def test_get_ticket_shared_draft_404(draft_zammad: ZammadClient, draft_transport
 
 def test_save_ticket_shared_draft(draft_zammad: ZammadClient, draft_transport: Mock) -> None:
     draft_transport.request.return_value = response({"shared_draft_id": 7, "assets": {}})
-    result = draft_zammad.save_ticket_shared_draft(12, {"body": "x"}, {"state_id": 2})
+    result = draft_zammad.save_ticket_shared_draft(12, {"body": "x"}, {"state_id": 2}, form_id="f-1")
     assert result == {"shared_draft_id": 7}
     method, url, kwargs = last_request(draft_transport)
     assert (method, url) == ("PUT", f"{URL}/tickets/12/shared_draft")
-    assert kwargs["json"] == {"new_article": {"body": "x"}, "ticket_attributes": {"state_id": 2}}
+    assert kwargs["json"] == {"new_article": {"body": "x"}, "ticket_attributes": {"state_id": 2}, "form_id": "f-1"}
+
+
+def test_save_ticket_shared_draft_without_form_id(draft_zammad: ZammadClient, draft_transport: Mock) -> None:
+    draft_transport.request.return_value = response({"shared_draft_id": 7})
+    draft_zammad.save_ticket_shared_draft(12, {}, {})
+    assert "form_id" not in last_request(draft_transport)[2]["json"]
 
 
 def test_save_ticket_shared_draft_403(draft_zammad: ZammadClient, draft_transport: Mock) -> None:
