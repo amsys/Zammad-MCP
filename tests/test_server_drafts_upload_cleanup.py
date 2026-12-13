@@ -48,6 +48,18 @@ def test_reply_taskbar_failure_deletes_only_new_items(
     draft_client.upload_cache_delete.assert_called_once_with("abc", item_id=1)
 
 
+def test_cleanup_never_empties_the_whole_cache(
+    draft_tools: dict[str, Any], draft_client: Mock, draft_pdf: Path
+) -> None:
+    open_reply_box(draft_client, {"form_id": "abc", "attachments": [{"id": 5, "filename": "old.pdf"}]})
+    draft_client.upload_cache_add.side_effect = None
+    draft_client.upload_cache_add.return_value = {"id": None}
+    draft_client.update_taskbar.side_effect = RuntimeError("taskbar down")
+    with pytest.raises(RuntimeError, match="taskbar down"):
+        draft_tools["zammad_save_reply_in_progress"](ticket_id=7, body="x", attachments=[str(draft_pdf)])
+    draft_client.upload_cache_delete.assert_not_called()
+
+
 def test_cleanup_failure_does_not_mask_original_error(
     draft_tools: dict[str, Any], draft_client: Mock, draft_pdf: Path
 ) -> None:

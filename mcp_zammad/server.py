@@ -1573,7 +1573,8 @@ def _discard_uploads(client: ZammadClient, form_id: str, uploaded: list[dict[str
     """Remove the cached files uploaded in this call.
 
     It runs while an error is on its way to the caller, so a failed removal is logged with its
-    traceback and does not replace that error.
+    traceback and does not replace that error. An item without an ID is a failed removal: the
+    whole cache is never emptied.
 
     Args:
         client: Zammad client.
@@ -1582,7 +1583,7 @@ def _discard_uploads(client: ZammadClient, form_id: str, uploaded: list[dict[str
     """
     for item in uploaded:
         try:
-            client.upload_cache_delete(form_id, item_id=item.get("id"))
+            client.upload_cache_delete(form_id, item_id=int(item["id"]))
         except Exception:
             logger.exception("Could not remove upload %s from cache %s", item.get("id"), form_id)
 

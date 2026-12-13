@@ -31,9 +31,21 @@ def test_upload_cache_add(draft_zammad: ZammadClient, draft_transport: Mock, tmp
 def test_upload_cache_add_encodes_form_id(draft_zammad: ZammadClient, draft_transport: Mock, tmp_path: Path) -> None:
     f = tmp_path / "a.txt"
     f.write_text("a")
-    draft_transport.request.return_value = response({"success": True, "data": {}})
+    draft_transport.request.return_value = response({"success": True, "data": {"id": 4}})
     draft_zammad.upload_cache_add("../x?y", str(f))
     assert last_request(draft_transport)[1] == f"{URL}/upload_caches/..%2Fx%3Fy"
+
+
+@pytest.mark.parametrize("answer", [{"success": True}, {"success": True, "data": {}}, {"success": True, "data": [4]}])
+def test_upload_cache_add_rejects_an_answer_without_item_id(
+    draft_zammad: ZammadClient, draft_transport: Mock, tmp_path: Path, answer: dict[str, object]
+) -> None:
+    f = tmp_path / "a.txt"
+    f.write_text("a")
+    draft_transport.request.return_value = response(answer)
+    with pytest.raises(ZammadAPIError) as exc:
+        draft_zammad.upload_cache_add("form-1", str(f))
+    assert "data.id" in str(exc.value.body)
 
 
 def test_upload_cache_add_missing_file(draft_zammad: ZammadClient, draft_transport: Mock, tmp_path: Path) -> None:

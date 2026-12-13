@@ -33,6 +33,22 @@ def _is_2xx(status_code: int) -> bool:
     return _HTTP_OK <= status_code < _HTTP_MULTIPLE_CHOICES
 
 
+def _value_at(payload: dict[str, Any], path: str) -> Any:
+    """Return the value at a dotted key path of a JSON object.
+
+    Args:
+        payload: Parsed JSON object.
+        path: Keys joined with dots, for example "data.id".
+
+    Returns:
+        The value; None when a key is missing or a step on the path is not an object.
+    """
+    value: Any = payload
+    for key in path.split("."):
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
 class ZammadAPIError(Exception):
     """
     Raised when the Zammad API returns a non-2xx response.
@@ -989,7 +1005,8 @@ class ZammadClient:
         Args:
             method: HTTP method, for example "GET".
             path: Path below the API URL, for example "tickets/shared_drafts".
-            require: Optional. Key that the answer must hold with a value that is not null.
+            require: Optional. Key that the answer must hold with a value that is not null; dots
+                separate the keys of a nested value, for example "data.id".
             **kwargs: Extra arguments for the session request, for example ``json``.
 
         Returns:
@@ -1005,7 +1022,7 @@ class ZammadClient:
             payload = {}
         if not isinstance(payload, dict):
             raise ZammadAPIError(response.status_code, url, f"Unexpected response shape: {type(payload).__name__}")
-        if require and payload.get(require) is None:
+        if require and _value_at(payload, require) is None:
             raise ZammadAPIError(response.status_code, url, f"The answer has no {require}")
         return payload
 
@@ -1218,16 +1235,17 @@ class ZammadClient:
             path: Local file to upload.
 
         Returns:
-            The cache item (``id``, ``filename`` and more); an empty dict when Zammad sends none.
+            The cache item (``id``, ``filename`` and more).
 
         Raises:
             OSError: The file cannot be opened, for example FileNotFoundError.
-            ZammadAPIError: The request failed or the answer has an unexpected shape.
+            ZammadAPIError: The request failed, or the answer does not give the ID of the cache item.
         """
         upload_path = f"upload_caches/{quote(form_id, safe='')}"
         with open(path, "rb") as handle:
-            payload = self._draft_request("POST", upload_path, files={"File": (os.path.basename(path), handle)})
-        return dict(payload.get("data") or {})
+            files = {"File": (os.path.basename(path), handle)}
+            payload = self._draft_request("POST", upload_path, require="data.id", files=files)
+        return dict(payload["data"])
 
     def upload_cache_delete(self, form_id: str, item_id: int | None = None) -> dict[str, Any]:
         """Empty the upload cache of ``form_id``, or remove only the cached file ``item_id``.
